@@ -55,156 +55,68 @@ class DataManager:
         _, _, width, height = bbox
         return height * width
 
-    def get_coco_val_gt_path(self, pipeline: "Pipeline"):
-        """Get the path to the COCO ground truth file for the validation set"""
-        images = []
-        annotations = []
-        categories = [{"id": i, "name": name} for i, name in enumerate(self.names)]
-
-        prev_annotation_id = 0
-
-        for annotation_file in tqdm(
-            os.listdir(self.val_annotation_path), desc="Processing images"
-        ):
-            # Remove image extension to get the image name
-            img_name = annotation_file.replace(".txt", "")
-
-            for image_id, image_file in enumerate(os.listdir(self.val_image_path)):
-                if img_name in image_file:
-                    # Open the annotation file
-                    with open(
-                        f"{self.val_annotation_path}/{annotation_file}",
-                        encoding="utf-8",
-                    ) as annotation:
-                        # Open the image file
-                        im = cv2.imread(f"{self.val_image_path}/{image_file}")
-                        # Get image width and height
-                        image_height, image_width, _ = im.shape
-                        # Append the image to the images list
-                        images.append(
-                            {
-                                "id": image_id,
-                                "file_name": image_file,
-                                "width": image_width,
-                                "height": image_height,
-                            }
-                        )
-
-                        image_name = image_file.split(".")[0]
-
-                        # Save in
-                        self.store.update(
-                            {
-                                f"{image_name}": {
-                                    "id": image_id,
-                                    "width": image_width,
-                                    "height": image_height,
-                                }
-                            }
-                        )
-                        # For each line in the annotation file
-                        for line in annotation.readlines():
-                            # Increment the annotation id by 1
-                            annotation_id = prev_annotation_id + 1
-                            # Parse the annotation
-                            (
-                                s_category_id,
-                                s_x_center,
-                                s_y_center,
-                                s_annotation_width,
-                                s_annotation_height,
-                            ) = line.split(" ")
-                            # Format cat id as int
-                            category_id: int = int(s_category_id)
-                            # Format values as floats
-                            x_center = float(s_x_center)
-                            y_center = float(s_y_center)
-                            annotation_width = float(s_annotation_width)
-                            annotation_height = float(s_annotation_height)
-                            # Calculate COCO format bounding box
-                            bbox = self.yolo_to_coco(
-                                x_center,
-                                y_center,
-                                annotation_width,
-                                annotation_height,
-                                image_width,
-                                image_height,
-                            )
-                            # Calculate the area of the annotation
-                            area = self.calculate_annotation_area(bbox)
-                            # Append the annotation to the annotations list
-                            annotations.append(
-                                {
-                                    "id": annotation_id,
-                                    "image_id": image_id,
-                                    "category_id": category_id,
-                                    "iscrowd": 0,
-                                    "bbox": bbox,
-                                    "area": area,
-                                }
-                            )
-                            # Update the previous annotation id before the
-                            # next iteration
-                            prev_annotation_id = annotation_id
-
-        data = {"images": images, "annotations": annotations, "categories": categories}
-        # Convert the data to json encoded strings and save it to a file
-        data_str = json.dumps(data)
-        pipeline.persistence.save_file("gen__coco-gt.json", data_str)
+    IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}
 
     def get_annotation_areas(self, target_size: int = 640) -> list[float]:
         areas: list[float] = []
+
+        images = {
+            os.path.splitext(f)[0]: f
+            for f in os.listdir(self.train_image_path)
+            if os.path.splitext(f)[1].lower() in self.IMAGE_EXTS
+        }
 
         for annotation_file in tqdm(
             os.listdir(self.train_annotation_path),
             desc=f"Processing images ({self.train_annotation_path})",
         ):
-            img_name = annotation_file.replace(".txt", "")
+            if not annotation_file.endswith(".txt"):
+                continue
+            stem = annotation_file[:-4]
+            image_file = images.get(stem)
+            if image_file is None:
+                raise FileNotFoundError(f"No image found for label {annotation_file}")
 
-            for image_file in os.listdir(self.train_image_path):
-                if img_name in image_file:
-                    with open(
-                        f"{self.train_annotation_path}/{annotation_file}",
-                        encoding="utf-8",
-                    ) as annotation:
-                        im = cv2.imread(f"{self.train_image_path}/{image_file}")
+            with open(
+                f"{self.train_annotation_path}/{annotation_file}",
+                encoding="utf-8",
+            ) as annotation:
+                im = cv2.imread(f"{self.train_image_path}/{image_file}")
 
-                        image_height, image_width, _ = im.shape
+                image_height, image_width, _ = im.shape
 
-                        # Ultralytics-style aspect-ratio preserving resize
-                        scale = min(
-                            target_size / image_width,
-                            target_size / image_height,
-                        )
+                # Ultralytics-style aspect-ratio preserving resize
+                scale = min(
+                    target_size / image_width,
+                    target_size / image_height,
+                )
 
-                        for line in annotation.readlines():
-                            (
-                                _,
-                                _,
-                                _,
-                                s_annotation_width,
-                                s_annotation_height,
-                            ) = line.split()
+                for line in annotation.readlines():
+                    (
+                        _,
+                        _,
+                        _,
+                        s_annotation_width,
+                        s_annotation_height,
+                    ) = line.split()
 
-                            # YOLO bbox dimensions are normalized
-                            annotation_width = float(s_annotation_width)
-                            annotation_height = float(s_annotation_height)
+                    # YOLO bbox dimensions are normalized
+                    annotation_width = float(s_annotation_width)
+                    annotation_height = float(s_annotation_height)
 
-                            # Convert normalized bbox to original pixel dimensions
-                            bbox_width_px = annotation_width * image_width
-                            bbox_height_px = annotation_height * image_height
+                    # Convert normalized bbox to original pixel dimensions
+                    bbox_width_px = annotation_width * image_width
+                    bbox_height_px = annotation_height * image_height
 
-                            # Convert to dimensions as seen by the model input
-                            resized_width = bbox_width_px * scale
-                            resized_height = bbox_height_px * scale
+                    # Convert to dimensions as seen by the model input
+                    resized_width = bbox_width_px * scale
+                    resized_height = bbox_height_px * scale
 
-                            # Padding does not change bbox width/height,
-                            # so it does not affect area
-                            area = resized_width * resized_height
+                    # Padding does not change bbox width/height,
+                    # so it does not affect area
+                    area = resized_width * resized_height
 
-                            areas.append(area)
-
-                    break
+                    areas.append(area)
 
         return areas
 
