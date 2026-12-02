@@ -28,22 +28,80 @@ LABEL_MAP = {
 }
 
 
-def load_class_names(dataset: Path):
+IMG_EXTS = {".bmp", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".dng", ".mpo"}
+
+
+def load_dataset(dataset: Path, root_override: Path | None = None):
+    """Return (class_names, [training-image sources]) from a YOLO data.yaml."""
     yaml_path = (
         dataset
         if dataset.is_file()
         else next(p for p in dataset.iterdir() if p.suffix in {".yaml", ".yml"})
     )
-    names = yaml.safe_load(yaml_path.read_text())["names"]
+    cfg = yaml.safe_load(yaml_path.read_text())
+    names = cfg["names"]
     if isinstance(names, dict):
         names = [names[k] for k in sorted(names, key=int)]
-    return names, yaml_path.parent
+
+    # Dataset root: --root, else data.yaml 'path' (relative to the yaml), else yaml dir
+    if root_override is not None:
+        root = root_override
+    elif cfg.get("path"):
+        root = Path(cfg["path"])
+        if not root.is_absolute():
+            root = (yaml_path.parent / root).resolve()
+    else:
+        root = yaml_path.parent
+
+    train = cfg["train"]
+    train = train if isinstance(train, list) else [train]
+    sources = []
+    for t in train:
+        p = Path(t)
+        if not p.is_absolute():
+            p = (root / t).resolve()
+            # Ultralytics fallback for Roboflow-style '../train/images'
+            if not p.exists() and str(t).startswith("../"):
+                p = (root / str(t)[3:]).resolve()
+        sources.append(p)
+    missing = [s for s in sources if not s.exists()]
+    if missing:
+        raise FileNotFoundError(
+            f"Training source(s) not found: {missing}. Pass --root to set the dataset root."
+        )
+    return names, sources
 
 
-def collect_areas(root: Path, n_classes: int):
-    """Return {class_id: [area_percent, ...]} from every YOLO label file."""
+def train_images(sources):
+    """Yield training image paths from directories or .txt image lists."""
+    for src in sources:
+        if src.is_dir():
+            yield from (p for p in src.rglob("*") if p.suffix.lower() in IMG_EXTS)
+        else:  # .txt file listing image paths
+            for line in src.read_text().splitlines():
+                line = line.strip()
+                if line:
+                    p = Path(line)
+                    yield p if p.is_absolute() else (src.parent / p).resolve()
+
+
+def img2label(img: Path) -> Path:
+    """Map an image path to its label path using the Ultralytics convention."""
+    s = img.as_posix()
+    a, b = "/images/", "/labels/"
+    i = s.rfind(a)
+    if i == -1:
+        raise ValueError(f"No '/images/' segment in image path: {img}")
+    return Path(s[:i] + b + s[i + len(a) :]).with_suffix(".txt")
+
+
+def collect_areas(sources, n_classes: int):
+    """Return {class_id: [area_percent, ...]} from the training-split labels only."""
     areas = defaultdict(list)
-    for f in root.rglob("labels/**/*.txt"):
+    for img in train_images(sources):
+        f = img2label(img)
+        if not f.exists():  # image with no objects
+            continue
         for line in f.read_text().splitlines():
             parts = line.split()
             if len(parts) < 5:
@@ -137,11 +195,19 @@ def main():
     p.add_argument("dataset", type=Path, help="YOLO dataset dir or data.yaml")
     p.add_argument("outdir", type=Path, help="Output directory (created if missing)")
     p.add_argument("--name", required=True, help="Output file stem, e.g. visdrone")
+    p.add_argument(
+        "--root",
+        type=Path,
+        default=None,
+        help="Dataset root, if data.yaml 'path' does not resolve (e.g. Ultralytics datasets_dir)",
+    )
     args = p.parse_args()
 
     args.outdir.mkdir(parents=True, exist_ok=True)
-    names, root = load_class_names(args.dataset)
-    plot(names, collect_areas(root, len(names)), args.outdir / args.name)
+    names, sources = load_dataset(args.dataset, args.root)
+    areas = collect_areas(sources, len(names))
+    print(f"Training annotations counted: {sum(len(a) for a in areas.values()):,}")
+    plot(names, areas, args.outdir / args.name)
 
 
 if __name__ == "__main__":
