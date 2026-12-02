@@ -4,7 +4,7 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 import yaml
-
+from matplotlib.ticker import FuncFormatter, MaxNLocator
 
 FIGSIZE = (3.2, 2.25)
 FONT_LABEL = 10
@@ -54,6 +54,14 @@ def collect_areas(root: Path, n_classes: int):
     return areas
 
 
+def compact_count(value, _pos):
+    """Format annotation counts compactly (e.g. 1500 -> 1.5k, 20000 -> 20k)."""
+    if value >= 1000:
+        k = value / 1000
+        return f"{k:.0f}k" if k == int(k) else f"{k:.1f}k"
+    return f"{value:.0f}"
+
+
 def labels_overlap(fig, ax, gap_px=2):
     """True if any horizontal x tick labels touch their neighbours."""
     fig.canvas.draw()
@@ -72,10 +80,12 @@ def plot(class_names, areas, out_stem: Path):
     fig, ax1 = plt.subplots(figsize=FIGSIZE, layout="constrained")
     ax2 = ax1.twinx()
 
-    # Background bars: annotation counts (values hidden)
+    # Background bars: annotation counts (right-hand axis)
     ax2.bar(x, counts, width=0.72, alpha=0.10, zorder=1)
     ax2.set_ylim(0, max(counts) * 1.10)
-    ax2.set_yticks([])
+    ax2.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
+    ax2.yaxis.set_major_formatter(FuncFormatter(compact_count))
+    ax2.tick_params(axis="y", length=2.5, width=0.6, pad=2)
     ax2.set_ylabel("Number of annotations", labelpad=2)
 
     # Foreground boxplots: box area (% of image)
@@ -108,8 +118,9 @@ def plot(class_names, areas, out_stem: Path):
     ax1.set_zorder(ax2.get_zorder() + 1)
     ax1.patch.set_visible(False)
 
-    for ax in (ax1, ax2):
-        ax.spines[["top", "right"]].set_visible(False)
+    ax1.spines[["top", "right"]].set_visible(False)
+    ax2.spines[["top", "left", "bottom"]].set_visible(False)
+    ax2.spines["right"].set_linewidth(0.6)
     for s in ("left", "bottom"):
         ax1.spines[s].set_linewidth(0.6)
 
